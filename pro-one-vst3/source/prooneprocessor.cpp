@@ -145,13 +145,15 @@ void ProOneProcessor::applyParameterChanges(IParameterChanges* inputParameterCha
 
         int32 sampleOffset = 0;
         ParamValue value = 0.0;
-        if (queue->getPoint(pointCount - 1, sampleOffset, value) != kResultTrue) {
-            continue;
-        }
+        for (int32 pointIndex = 0; pointIndex < pointCount; ++pointIndex) {
+            if (queue->getPoint(pointIndex, sampleOffset, value) != kResultTrue) {
+                continue;
+            }
 
-        const double normalized = clamp01(value);
-        parameterValues_[parameterID] = normalized;
-        synthEngine_.setParameterNormalized(static_cast<ParameterID>(parameterID), normalized);
+            const double normalized = clamp01(value);
+            parameterValues_[parameterID] = normalized;
+            synthEngine_.setParameterNormalized(static_cast<ParameterID>(parameterID), normalized);
+        }
     }
 }
 

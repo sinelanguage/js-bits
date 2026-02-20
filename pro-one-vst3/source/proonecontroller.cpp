@@ -4,7 +4,7 @@
 
 #include "base/source/fstreamer.h"
 #include "pluginterfaces/base/ustring.h"
-#include "public.sdk/source/vst/utility/parameter.h"
+#include "public.sdk/source/vst/vstparameters.h"
 
 namespace Steinberg::Vst::ProOne {
 
