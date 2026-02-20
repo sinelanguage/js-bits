@@ -1,0 +1,8 @@
+build/
+build-*/
+*.user
+*.sln
+*.vcxproj*
+*.xcodeproj
+*.xcworkspace
+*.DS_Store
