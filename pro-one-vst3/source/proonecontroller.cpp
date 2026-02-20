@@ -3,8 +3,10 @@
 #include "parameters.h"
 
 #include "base/source/fstreamer.h"
+#include "pluginterfaces/base/funknownimpl.h"
 #include "pluginterfaces/base/ustring.h"
 #include "public.sdk/source/vst/vstparameters.h"
+#include "vstgui/plugin-bindings/vst3editor.h"
 
 namespace Steinberg::Vst::ProOne {
 
@@ -48,6 +50,25 @@ tresult PLUGIN_API ProOneController::initialize(FUnknown* context) {
     parameters.addParameter(new RangeParameter(USTRING("LFO Rate"), kParamLfoRate, USTRING(""), 0.0, 1.0, 0.35));
     parameters.addParameter(new RangeParameter(USTRING("LFO Pitch Amt"), kParamLfoPitchAmount, USTRING(""), 0.0, 1.0, 0.00));
     parameters.addParameter(new RangeParameter(USTRING("LFO Filter Amt"), kParamLfoFilterAmount, USTRING(""), 0.0, 1.0, 0.15));
+    parameters.addParameter(new RangeParameter(USTRING("Mod Wheel"), kParamModWheel, USTRING(""), 0.0, 1.0, 0.00));
+    parameters.addParameter(new RangeParameter(USTRING("MW Pitch Depth"), kParamModWheelPitchDepth, USTRING(""), 0.0, 1.0, 0.25));
+    parameters.addParameter(new RangeParameter(USTRING("MW Filter Depth"), kParamModWheelFilterDepth, USTRING(""), 0.0, 1.0, 0.35));
+
+    auto* oscSync = new StringListParameter(USTRING("Osc Sync"), kParamOscSync);
+    oscSync->appendString(USTRING("Off"));
+    oscSync->appendString(USTRING("On"));
+    parameters.addParameter(oscSync);
+    parameters.addParameter(new RangeParameter(USTRING("Osc A FM From B"), kParamOscAFmFromB, USTRING(""), 0.0, 1.0, 0.00));
+
+    auto* arpMode = new StringListParameter(USTRING("Arp Mode"), kParamArpMode);
+    arpMode->appendString(USTRING("Off"));
+    arpMode->appendString(USTRING("Up"));
+    arpMode->appendString(USTRING("Down"));
+    arpMode->appendString(USTRING("Up/Down"));
+    arpMode->appendString(USTRING("Random"));
+    parameters.addParameter(arpMode);
+    parameters.addParameter(new RangeParameter(USTRING("Arp Rate"), kParamArpRate, USTRING(""), 0.0, 1.0, 0.35));
+    parameters.addParameter(new RangeParameter(USTRING("Arp Gate"), kParamArpGate, USTRING(""), 0.0, 1.0, 0.70));
 
     return kResultOk;
 }
@@ -83,11 +104,31 @@ tresult ProOneController::readState(IBStream* state) {
     for (uint32 index = 0; index < static_cast<uint32>(kNumParameters); ++index) {
         double value = 0.0;
         if (!streamer.readDouble(value)) {
-            return kResultFalse;
+            break;
         }
         setParamNormalized(index, value);
     }
     return kResultOk;
+}
+
+IPlugView* PLUGIN_API ProOneController::createView(FIDString name) {
+    if (name && FIDStringsEqual(name, ViewType::kEditor)) {
+        return new VSTGUI::VST3Editor(this, "editor", "proone.uidesc");
+    }
+    return nullptr;
+}
+
+tresult PLUGIN_API ProOneController::queryInterface(const char* iid, void** obj) {
+    QUERY_INTERFACE(iid, obj, IMidiMapping::iid, IMidiMapping)
+    return EditControllerEx1::queryInterface(iid, obj);
+}
+
+tresult PLUGIN_API ProOneController::getMidiControllerAssignment(int32 busIndex, int16 /*channel*/, CtrlNumber midiControllerNumber, ParamID& id) {
+    if (busIndex == 0 && midiControllerNumber == kCtrlModWheel) {
+        id = kParamModWheel;
+        return kResultTrue;
+    }
+    return kResultFalse;
 }
 
 } // namespace Steinberg::Vst::ProOne

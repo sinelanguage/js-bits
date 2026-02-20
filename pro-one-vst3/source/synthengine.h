@@ -35,7 +35,7 @@ private:
     public:
         void setSampleRate(double sampleRate);
         void reset();
-        float process(float frequency, float shape, float pulseWidth);
+        float process(float frequency, float shape, float pulseWidth, bool hardSyncReset = false, bool* wrapped = nullptr);
 
     private:
         static float polyBlep(float phase, float delta);
@@ -87,9 +87,14 @@ private:
 
     float renderSample();
     void updateEnvelopeSettings();
+    void updateArpeggiator();
+    void rebuildArpNotes();
+    int16 selectNextArpNote();
     void applyGlide();
     float nextLfoValue();
     float nextNoise();
+    bool isArpEnabled() const;
+    int getArpMode() const;
 
     std::array<double, static_cast<size_t>(kNumParameters)> parameterValues_ {kDefaultNormalizedValues};
 
@@ -100,7 +105,13 @@ private:
     float noteVelocity_ {0.0f};
     bool gateOpen_ {false};
     float lfoPhase_ {0.0f};
+    float modWheelSmoother_ {0.0f};
     uint32_t noiseState_ {0x12345678u};
+    int16 arpCurrentNote_ {-1};
+    int arpIndex_ {0};
+    int arpDirection_ {1};
+    int32 arpSampleInStep_ {0};
+    bool arpGateActive_ {false};
 
     Oscillator oscA_;
     Oscillator oscB_;
@@ -109,6 +120,8 @@ private:
     AdsrEnvelope filterEnvelope_;
     StateVariableFilter filter_;
     std::vector<int16> heldNotes_;
+    std::vector<int16> arpNotes_;
+    bool arpNotesDirty_ {true};
 };
 
 } // namespace Steinberg::Vst::ProOne

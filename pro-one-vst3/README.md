@@ -5,10 +5,14 @@ This directory contains a **VST3 instrument plugin** implemented directly agains
 It is a Pro-One-inspired architecture with:
 
 - 2 oscillators (saw/pulse blend) + sub oscillator + noise
+- Oscillator hard sync and Osc B -> Osc A FM
 - Monophonic note priority with glide
 - Dual ADSR envelopes (amp + filter)
 - Resonant low-pass filter
 - LFO routing to pitch and filter cutoff
+- Mod wheel mapping (MIDI CC1) with dedicated pitch/filter depth controls
+- Arpeggiator modes: Off / Up / Down / Up-Down / Random
+- Custom built-in VSTGUI editor (`proone.uidesc`)
 - Full host automation/state persistence for all parameters
 
 ## Build
@@ -20,14 +24,28 @@ It is a Pro-One-inspired architecture with:
    git -C /path/to/vst3sdk submodule update --init --recursive
    ```
 
-2. Configure:
+2. Linux only: install UI build dependencies (for VSTGUI):
+
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y \
+     libx11-dev libxext-dev libxrandr-dev libxinerama-dev \
+     libxcursor-dev libxrender-dev libfreetype-dev libfontconfig1-dev \
+     libxcb-util-dev libxcb-cursor-dev libxcb-keysyms1-dev \
+     libxcb-icccm4-dev libxcb-randr0-dev libxcb-shape0-dev \
+     libxcb-xfixes0-dev libxcb-xkb-dev libxkbcommon-dev \
+     libxkbcommon-x11-dev libcairo2-dev libpango1.0-dev \
+     libgtkmm-3.0-dev libsqlite3-dev
+   ```
+
+3. Configure:
 
    ```bash
    cmake -S /workspace/pro-one-vst3 -B /workspace/build/pro-one \
      -DVST3_SDK_PATH=/path/to/vst3sdk
    ```
 
-3. Build:
+4. Build:
 
    ```bash
    cmake --build /workspace/build/pro-one --config Release
@@ -46,5 +64,4 @@ cmake -S /workspace/pro-one-vst3 -B /workspace/build/pro-one \
 
 ## Notes
 
-- This implementation focuses on the core analog-subtractive behavior and modulation workflow.
-- There is currently no custom GUI editor; hosts can expose parameters via generic VST3 controls.
+- This implementation targets a practical, playable Pro-One-style workflow while staying inside the Steinberg VST3 SDK stack (no JUCE).

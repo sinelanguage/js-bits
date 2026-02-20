@@ -42,7 +42,7 @@ tresult PLUGIN_API ProOneProcessor::setState(IBStream* state) {
     for (uint32 index = 0; index < static_cast<uint32>(kNumParameters); ++index) {
         double value = 0.0;
         if (!streamer.readDouble(value)) {
-            return kResultFalse;
+            break;
         }
         value = clamp01(value);
         parameterValues_[index] = value;

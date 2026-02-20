@@ -49,7 +49,15 @@ void ProOneSynthEngine::reset() {
     noteVelocity_ = 0.0f;
     gateOpen_ = false;
     lfoPhase_ = 0.0f;
+    modWheelSmoother_ = 0.0f;
     noiseState_ = 0x12345678u;
+    arpCurrentNote_ = -1;
+    arpIndex_ = 0;
+    arpDirection_ = 1;
+    arpSampleInStep_ = 0;
+    arpGateActive_ = false;
+    arpNotes_.clear();
+    arpNotesDirty_ = true;
 }
 
 void ProOneSynthEngine::setParameterNormalized(ParameterID parameterID, double normalizedValue) {
@@ -57,8 +65,26 @@ void ProOneSynthEngine::setParameterNormalized(ParameterID parameterID, double n
         return;
     }
 
+    const bool wasArpEnabled = isArpEnabled();
     parameterValues_[static_cast<size_t>(parameterID)] = clamp01(normalizedValue);
     updateEnvelopeSettings();
+
+    const bool nowArpEnabled = isArpEnabled();
+    if (wasArpEnabled != nowArpEnabled) {
+        arpCurrentNote_ = -1;
+        arpSampleInStep_ = 0;
+        arpGateActive_ = false;
+        arpIndex_ = 0;
+        arpDirection_ = 1;
+        if (!nowArpEnabled && !heldNotes_.empty()) {
+            currentNote_ = heldNotes_.back();
+            targetFrequencyHz_ = midiNoteToFrequency(currentNote_);
+            currentFrequencyHz_ = targetFrequencyHz_;
+            gateOpen_ = true;
+            ampEnvelope_.noteOn();
+            filterEnvelope_.noteOn();
+        }
+    }
 }
 
 double ProOneSynthEngine::getParameterNormalized(ParameterID parameterID) const {
@@ -71,12 +97,24 @@ double ProOneSynthEngine::getParameterNormalized(ParameterID parameterID) const 
 void ProOneSynthEngine::noteOn(int16 pitch, float velocity) {
     heldNotes_.erase(std::remove(heldNotes_.begin(), heldNotes_.end(), pitch), heldNotes_.end());
     heldNotes_.push_back(pitch);
+    arpNotesDirty_ = true;
 
     const bool wasGateOpen = gateOpen_;
 
+    noteVelocity_ = clampFloat(velocity, 0.0f, 1.0f);
+
+    if (isArpEnabled()) {
+        gateOpen_ = true;
+        if (heldNotes_.size() == 1) {
+            arpSampleInStep_ = 0;
+            arpCurrentNote_ = -1;
+            arpGateActive_ = false;
+        }
+        return;
+    }
+
     currentNote_ = pitch;
     targetFrequencyHz_ = midiNoteToFrequency(pitch);
-    noteVelocity_ = clampFloat(velocity, 0.0f, 1.0f);
     gateOpen_ = true;
 
     if (!wasGateOpen || getParameterNormalized(kParamGlide) < 1e-4) {
@@ -89,6 +127,19 @@ void ProOneSynthEngine::noteOn(int16 pitch, float velocity) {
 
 void ProOneSynthEngine::noteOff(int16 pitch) {
     heldNotes_.erase(std::remove(heldNotes_.begin(), heldNotes_.end(), pitch), heldNotes_.end());
+    arpNotesDirty_ = true;
+
+    if (isArpEnabled()) {
+        if (heldNotes_.empty()) {
+            gateOpen_ = false;
+            currentNote_ = -1;
+            arpCurrentNote_ = -1;
+            arpGateActive_ = false;
+            ampEnvelope_.noteOff();
+            filterEnvelope_.noteOff();
+        }
+        return;
+    }
 
     if (heldNotes_.empty()) {
         gateOpen_ = false;
@@ -133,9 +184,16 @@ void ProOneSynthEngine::render(float** outputs, int32 numOutputs, int32 numSampl
 }
 
 float ProOneSynthEngine::renderSample() {
+    if (isArpEnabled()) {
+        updateArpeggiator();
+    }
+
     applyGlide();
 
     const float lfoValue = nextLfoValue();
+    const float modWheelTarget = static_cast<float>(getParameterNormalized(kParamModWheel));
+    const float modWheelSmoothing = 1.0f - std::exp(-1.0f / static_cast<float>(sampleRate_ * 0.01));
+    modWheelSmoother_ += (modWheelTarget - modWheelSmoother_) * modWheelSmoothing;
 
     const float oscAShape = static_cast<float>(getParameterNormalized(kParamOscAShape));
     const float oscAPulseWidth = static_cast<float>(pulseWidthFromNormalized(getParameterNormalized(kParamOscAPulseWidth)));
@@ -146,13 +204,21 @@ float ProOneSynthEngine::renderSample() {
     const float oscBTune = static_cast<float>(semitoneFromNormalized(getParameterNormalized(kParamOscBSemitone)));
     const float oscBFine = static_cast<float>(centsFromNormalized(getParameterNormalized(kParamOscBFine)) / 100.0);
 
-    const float lfoPitchSemitones = static_cast<float>(normToLinear(getParameterNormalized(kParamLfoPitchAmount), 0.0, 1.5)) * lfoValue;
-    const float oscAFrequency = static_cast<float>(currentFrequencyHz_ * std::pow(2.0, (oscATune + lfoPitchSemitones) / 12.0));
-    const float oscBFrequency = static_cast<float>(currentFrequencyHz_ * std::pow(2.0, (oscBTune + oscBFine + lfoPitchSemitones) / 12.0));
-    const float subFrequency = std::max(8.0f, oscAFrequency * 0.5f);
+    const float lfoPitchBaseSemitones = static_cast<float>(normToLinear(getParameterNormalized(kParamLfoPitchAmount), 0.0, 1.5));
+    const float modWheelPitchDepth = static_cast<float>(normToLinear(getParameterNormalized(kParamModWheelPitchDepth), 0.0, 6.0));
+    const float lfoPitchSemitones = (lfoPitchBaseSemitones + modWheelPitchDepth * modWheelSmoother_) * lfoValue;
 
-    const float oscAMono = oscA_.process(oscAFrequency, oscAShape, oscAPulseWidth);
-    const float oscBMono = oscB_.process(oscBFrequency, oscBShape, oscBPulseWidth);
+    const float oscABaseFrequency = static_cast<float>(currentFrequencyHz_ * std::pow(2.0, (oscATune + lfoPitchSemitones) / 12.0));
+    const float oscBFrequency = static_cast<float>(currentFrequencyHz_ * std::pow(2.0, (oscBTune + oscBFine + lfoPitchSemitones) / 12.0));
+    const float subFrequency = std::max(8.0f, oscABaseFrequency * 0.5f);
+
+    bool oscBWrapped = false;
+    const float oscBMono = oscB_.process(oscBFrequency, oscBShape, oscBPulseWidth, false, &oscBWrapped);
+    const bool oscSyncEnabled = getParameterNormalized(kParamOscSync) >= 0.5;
+    const float oscAFmAmount = static_cast<float>(normToLinear(getParameterNormalized(kParamOscAFmFromB), 0.0, 24.0));
+    const float oscAFmSemitones = oscAFmAmount * oscBMono;
+    const float oscAFrequency = oscABaseFrequency * static_cast<float>(std::pow(2.0, oscAFmSemitones / 12.0));
+    const float oscAMono = oscA_.process(oscAFrequency, oscAShape, oscAPulseWidth, oscSyncEnabled && oscBWrapped, nullptr);
     const float subMono = subOsc_.process(subFrequency, 1.0f, 0.5f);
     const float noise = nextNoise();
 
@@ -170,7 +236,9 @@ float ProOneSynthEngine::renderSample() {
     const float filterCutoffBase = static_cast<float>(normToExp(getParameterNormalized(kParamFilterCutoff), 20.0, 18000.0));
     const float filterEnvAmount = static_cast<float>(normToBipolar(getParameterNormalized(kParamFilterEnvAmount)));
     const float filterKeyTrack = static_cast<float>(getParameterNormalized(kParamFilterKeyTrack));
-    const float lfoFilterSemitones = static_cast<float>(normToLinear(getParameterNormalized(kParamLfoFilterAmount), 0.0, 36.0)) * lfoValue;
+    const float lfoFilterBaseSemitones = static_cast<float>(normToLinear(getParameterNormalized(kParamLfoFilterAmount), 0.0, 36.0));
+    const float modWheelFilterDepth = static_cast<float>(normToLinear(getParameterNormalized(kParamModWheelFilterDepth), 0.0, 48.0));
+    const float lfoFilterSemitones = (lfoFilterBaseSemitones + modWheelFilterDepth * modWheelSmoother_) * lfoValue;
 
     const float keyTrackingSemitones = filterKeyTrack * static_cast<float>((currentNote_ < 0 ? 60 : currentNote_) - 60);
     const float envSemitones = filterEnvAmount * filterEnv * 48.0f;
@@ -219,6 +287,144 @@ void ProOneSynthEngine::applyGlide() {
     currentFrequencyHz_ = targetFrequencyHz_ + (currentFrequencyHz_ - targetFrequencyHz_) * coefficient;
 }
 
+void ProOneSynthEngine::updateArpeggiator() {
+    rebuildArpNotes();
+    if (arpNotes_.empty()) {
+        if (arpGateActive_ || gateOpen_) {
+            arpGateActive_ = false;
+            gateOpen_ = false;
+            currentNote_ = -1;
+            arpCurrentNote_ = -1;
+            ampEnvelope_.noteOff();
+            filterEnvelope_.noteOff();
+        }
+        return;
+    }
+
+    const float rateHz = static_cast<float>(normToExp(getParameterNormalized(kParamArpRate), 0.5, 24.0));
+    const int32 stepSamples = std::max<int32>(1, static_cast<int32>(std::round(sampleRate_ / std::max(0.1f, rateHz))));
+    const float gateFraction = static_cast<float>(normToLinear(getParameterNormalized(kParamArpGate), 0.1, 0.98));
+    const int32 gateSamples = std::clamp(static_cast<int32>(std::round(static_cast<float>(stepSamples) * gateFraction)), 1, stepSamples);
+
+    if (arpSampleInStep_ <= 0 || arpSampleInStep_ >= stepSamples) {
+        arpSampleInStep_ = 0;
+
+        if (arpCurrentNote_ < 0) {
+            if (getArpMode() == 2) {
+                arpIndex_ = static_cast<int>(arpNotes_.size()) - 1;
+                arpDirection_ = -1;
+            } else {
+                arpIndex_ = 0;
+                arpDirection_ = 1;
+            }
+        }
+
+        arpCurrentNote_ = selectNextArpNote();
+        currentNote_ = arpCurrentNote_;
+        if (currentNote_ >= 0) {
+            targetFrequencyHz_ = midiNoteToFrequency(currentNote_);
+            if (!arpGateActive_ || getParameterNormalized(kParamGlide) < 1e-4) {
+                currentFrequencyHz_ = targetFrequencyHz_;
+            }
+            gateOpen_ = true;
+            arpGateActive_ = true;
+            ampEnvelope_.noteOn();
+            filterEnvelope_.noteOn();
+        }
+    }
+
+    if (arpGateActive_ && arpSampleInStep_ >= gateSamples) {
+        gateOpen_ = false;
+        arpGateActive_ = false;
+        ampEnvelope_.noteOff();
+        filterEnvelope_.noteOff();
+    }
+
+    ++arpSampleInStep_;
+}
+
+void ProOneSynthEngine::rebuildArpNotes() {
+    if (!arpNotesDirty_) {
+        return;
+    }
+
+    arpNotes_ = heldNotes_;
+    std::sort(arpNotes_.begin(), arpNotes_.end());
+    arpNotes_.erase(std::unique(arpNotes_.begin(), arpNotes_.end()), arpNotes_.end());
+    arpNotesDirty_ = false;
+
+    if (arpNotes_.empty()) {
+        arpIndex_ = 0;
+        arpDirection_ = 1;
+        return;
+    }
+
+    if (arpIndex_ >= static_cast<int>(arpNotes_.size())) {
+        arpIndex_ = 0;
+    }
+}
+
+int16 ProOneSynthEngine::selectNextArpNote() {
+    if (arpNotes_.empty()) {
+        return -1;
+    }
+
+    const int mode = getArpMode();
+    const int noteCount = static_cast<int>(arpNotes_.size());
+
+    switch (mode) {
+        case 2: { // Down
+            if (arpIndex_ < 0 || arpIndex_ >= noteCount) {
+                arpIndex_ = noteCount - 1;
+            }
+            const int16 note = arpNotes_[arpIndex_];
+            --arpIndex_;
+            if (arpIndex_ < 0) {
+                arpIndex_ = noteCount - 1;
+            }
+            return note;
+        }
+
+        case 3: { // Up/Down
+            if (noteCount == 1) {
+                return arpNotes_.front();
+            }
+
+            if (arpIndex_ < 0 || arpIndex_ >= noteCount) {
+                arpIndex_ = 0;
+                arpDirection_ = 1;
+            }
+
+            const int16 note = arpNotes_[arpIndex_];
+            arpIndex_ += arpDirection_;
+            if (arpIndex_ >= noteCount) {
+                arpIndex_ = noteCount - 2;
+                arpDirection_ = -1;
+            } else if (arpIndex_ < 0) {
+                arpIndex_ = 1;
+                arpDirection_ = 1;
+            }
+            return note;
+        }
+
+        case 4: { // Random
+            const float random = 0.5f * (nextNoise() + 1.0f);
+            const int randomIndex = std::clamp(static_cast<int>(random * static_cast<float>(noteCount)), 0, noteCount - 1);
+            return arpNotes_[randomIndex];
+        }
+
+        case 1: // Up
+        default: {
+            if (arpIndex_ < 0 || arpIndex_ >= noteCount) {
+                arpIndex_ = 0;
+            }
+            const int16 note = arpNotes_[arpIndex_];
+            arpIndex_ = (arpIndex_ + 1) % noteCount;
+            return note;
+        }
+    }
+}
+
 float ProOneSynthEngine::nextLfoValue() {
     const float rateHz = static_cast<float>(normToExp(getParameterNormalized(kParamLfoRate), 0.1, 25.0));
     const float phaseIncrement = rateHz / static_cast<float>(sampleRate_);
@@ -238,6 +444,14 @@ float ProOneSynthEngine::nextNoise() {
     return static_cast<float>(static_cast<int32_t>(noiseState_ & 0x7fffffff)) * invMax * 2.0f - 1.0f;
 }
 
+bool ProOneSynthEngine::isArpEnabled() const {
+    return getArpMode() != 0;
+}
+
+int ProOneSynthEngine::getArpMode() const {
+    return discreteFromNormalized(getParameterNormalized(kParamArpMode), 4);
+}
+
 void ProOneSynthEngine::Oscillator::setSampleRate(double sampleRate) {
     sampleRate_ = std::max(sampleRate, 1.0);
 }
@@ -246,14 +460,27 @@ void ProOneSynthEngine::Oscillator::reset() {
     phase_ = 0.0f;
 }
 
-float ProOneSynthEngine::Oscillator::process(float frequency, float shape, float pulseWidth) {
+float ProOneSynthEngine::Oscillator::process(float frequency, float shape, float pulseWidth, bool hardSyncReset, bool* wrapped) {
+    if (wrapped != nullptr) {
+        *wrapped = false;
+    }
+
     const float nyquistSafe = static_cast<float>(sampleRate_ * 0.45);
     frequency = clampFloat(frequency, 0.0f, nyquistSafe);
 
+    if (hardSyncReset) {
+        phase_ = 0.0f;
+    }
+
     const float delta = frequency / static_cast<float>(sampleRate_);
     phase_ += delta;
+    bool localWrapped = false;
     if (phase_ >= 1.0f) {
         phase_ -= 1.0f;
+        localWrapped = true;
+    }
+    if (wrapped != nullptr) {
+        *wrapped = localWrapped;
     }
 
     const float phase = phase_;

@@ -36,6 +36,14 @@ enum ParameterID : ParamID {
     kParamLfoRate,
     kParamLfoPitchAmount,
     kParamLfoFilterAmount,
+    kParamModWheel,
+    kParamModWheelPitchDepth,
+    kParamModWheelFilterDepth,
+    kParamOscSync,
+    kParamOscAFmFromB,
+    kParamArpMode,
+    kParamArpRate,
+    kParamArpGate,
     kNumParameters
 };
 
@@ -66,7 +74,15 @@ inline constexpr std::array<double, static_cast<size_t>(kNumParameters)> kDefaul
     0.20,  // Amp Release
     0.35,  // LFO Rate
     0.00,  // LFO Pitch Amount
-    0.15   // LFO Filter Amount
+    0.15,  // LFO Filter Amount
+    0.00,  // Mod Wheel
+    0.25,  // Mod Wheel Pitch Depth
+    0.35,  // Mod Wheel Filter Depth
+    0.00,  // Oscillator Sync
+    0.00,  // Osc B -> Osc A FM Amount
+    0.00,  // Arp Mode (Off)
+    0.35,  // Arp Rate
+    0.70   // Arp Gate
 };
 
 inline double clamp01(double value) {
@@ -101,6 +117,13 @@ inline double pulseWidthFromNormalized(double normalized) {
 
 inline double secondsFromNormalized(double normalized) {
     return normToExp(normalized, 0.001, 8.0);
+}
+
+inline int discreteFromNormalized(double normalized, int maxIndex) {
+    if (maxIndex <= 0) {
+        return 0;
+    }
+    return static_cast<int>(std::round(clamp01(normalized) * static_cast<double>(maxIndex)));
 }
 
 } // namespace Steinberg::Vst::ProOne
